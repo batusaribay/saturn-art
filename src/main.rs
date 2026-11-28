@@ -390,22 +390,27 @@ struct Cam {
     t_roll: f32,
     next: f32,
     base_az: f32,
+    base_tilt: f32,
+    base_roll: f32,
 }
 
 impl Cam {
     fn new(opts: &Options, rng: &mut Rng) -> Self {
-        // Begin somewhere random inside the allowed range, so the very first
-        // frame of every run is different.  The roll may be either sign: the
-        // rings can tip up-left as well as up-right.
+        // Begin somewhere random near the requested pose, so the very first
+        // frame of every run is different while the flags still apply.
+        let base_tilt = opts.tilt_deg.clamp(-85.0, 85.0);
+        let base_roll = opts.roll_deg.clamp(-180.0, 180.0);
         let mut c = Self {
-            tilt: rng.range(8.0, 26.0),
+            tilt: (base_tilt + rng.range(-9.0, 9.0)).clamp(-85.0, 85.0),
             az: opts.azimuth_deg + rng.range(-36.0, 36.0),
-            roll: rng.range(-30.0, 30.0),
+            roll: (base_roll + rng.range(-12.0, 12.0)).clamp(-180.0, 180.0),
             t_tilt: 0.0,
             t_az: 0.0,
             t_roll: 0.0,
             next: 0.0,
             base_az: opts.azimuth_deg,
+            base_tilt,
+            base_roll,
         };
         c.t_tilt = c.tilt;
         c.t_az = c.az;
@@ -418,9 +423,13 @@ impl Cam {
         // Keep the phase around the sun and the roll moderate, whichever
         // shot is chosen.
         self.t_az = self.base_az + rng.range(-36.0, 36.0);
-        self.t_roll = (self.roll + rng.range(-12.0, 12.0)).clamp(-32.0, 32.0);
+        self.t_roll = (self.roll + rng.range(-12.0, 12.0))
+            .clamp(self.base_roll - 12.0, self.base_roll + 12.0)
+            .clamp(-180.0, 180.0);
 
-        self.t_tilt = (self.tilt + rng.range(-6.0, 6.0)).clamp(8.0, 26.0);
+        self.t_tilt = (self.tilt + rng.range(-6.0, 6.0))
+            .clamp(self.base_tilt - 9.0, self.base_tilt + 9.0)
+            .clamp(-85.0, 85.0);
         self.next = now + rng.range(5.0, 10.0);
     }
 
@@ -612,9 +621,10 @@ fn run(opts: Options) -> io::Result<()> {
         }
 
         let (cols, rows) = terminal::size()?;
-        // The renderer clamps to a minimum size; keep the indexing in sync.
-        let cols = (cols as usize).max(4);
-        let rows = (rows as usize).max(3);
+        // The renderer clamps to a minimum size; keep the indexing in sync and
+        // bound absurd pty sizes before allocating one cell per cell.
+        let cols = (cols as usize).clamp(4, 1000);
+        let rows = (rows as usize).clamp(3, 500);
 
         let p = Params {
             tilt: cam.tilt.to_radians(),
@@ -1287,17 +1297,10 @@ fn restore_idle_snapshot() -> io::Result<()> {
     let mut config = load_shell_config_for_write()?;
     apply_snapshot(&mut config, &snapshot).map_err(io::Error::other)?;
 
-    // If saturn-art created shell.json, remove it again once it holds nothing
-    // but the idle settings we added.
-    let created_by_us = snapshot.get("config_existed") == Some(&serde_json::Value::Bool(false))
-        && config
-            .as_object()
-            .is_some_and(|object| object.keys().all(|key| key == "version" || key == "idle"));
-    if created_by_us
-        && !config
-            .as_object()
-            .is_some_and(|object| object.contains_key("idle"))
-    {
+    // If saturn-art created shell.json, restore the absence rather than
+    // leaving a copy that would shadow future Omarchy defaults.
+    let created_by_us = snapshot.get("config_existed") == Some(&serde_json::Value::Bool(false));
+    if created_by_us {
         match fs::remove_file(&config_path) {
             Ok(()) => reload_shell(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1346,6 +1349,16 @@ fn screensaver_delay(arg: Option<&str>) -> i32 {
     if let Err(e) = write_idle("screensaver", value) {
         eprintln!("saturn-art: {e}");
         return 1;
+    }
+
+    let delay = delay_seconds();
+    let lock = lock_seconds();
+    if value != Some(0) && delay > 0 && lock > 0 && delay >= lock {
+        eprintln!(
+            "warning: the lock screen takes over after {} of idle, before saturn-art appears after {}.",
+            format_duration(lock),
+            format_duration(delay)
+        );
     }
 
     match value {
@@ -1463,8 +1476,21 @@ fn screensaver_install() -> io::Result<()> {
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o755))?;
 
     // Login shells are what Omarchy's idle service and menu invoke the
-    // launcher through, so the PATH block belongs in ~/.bash_profile.
-    write_block(&home_dir().join(".bash_profile"), &dir)?;
+    // launcher through, so the PATH block belongs in ~/.bash_profile. If a
+    // different login file already exists, source it so its environment is
+    // not shadowed by the new file.
+    let home = home_dir();
+    let profile = home.join(".bash_profile");
+    if !profile.exists() {
+        for name in [".bash_login", ".profile"] {
+            let fallback = home.join(name);
+            if fallback.exists() {
+                write_text_atomic(&profile, &format!("[ -f ~/{name} ] && . ~/{name}\n"))?;
+                break;
+            }
+        }
+    }
+    write_block(&profile, &dir)?;
     // Older versions used ~/.bashrc; that lands before the mise env and is
     // overwritten, so drop it.
     clean_block(&home_dir().join(".bashrc"))?;
@@ -1685,6 +1711,7 @@ fn screensaver_command(args: &[String]) -> i32 {
 }
 
 fn main() {
+    sigpipe::reset();
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().map(|s| s.as_str()) == Some("screensaver") {
         std::process::exit(screensaver_command(&raw[1..]));
@@ -1699,13 +1726,13 @@ fn main() {
     } else {
         config::load().unwrap_or_else(|error| {
             eprintln!("saturn-art: {error}");
-            std::process::exit(2);
+            std::process::exit(1);
         })
     };
     let mut initial = Options::default();
     if let Err(error) = apply_config(&mut initial, cfg) {
         eprintln!("saturn-art: {error}");
-        std::process::exit(2);
+        std::process::exit(1);
     }
     let opts = match parse_args(&raw, initial) {
         Ok(o) => o,
@@ -1722,6 +1749,9 @@ fn main() {
     };
 
     if let Err(e) = result {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
         eprintln!("saturn-art: {e}");
         std::process::exit(1);
     }

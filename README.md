@@ -91,7 +91,9 @@ on screen after waking from suspend until you press a key or click.
 
 ## Config
 
-Optional. Reads `~/.config/saturn-art/config.toml` if present. Flags override the file; defaults apply otherwise.
+Optional. Reads `~/.config/saturn-art/config.toml` if present, or
+`%APPDATA%\saturn-art\config.toml` on Windows. Flags override the file;
+defaults apply otherwise.
 
 ```toml
 view = "edge"
@@ -105,7 +107,7 @@ distance = 6.5
 zoom = 1.0
 ```
 
-## Install
+## Installation
 
 **Requirements:** Rust 1.88+, `git`, and a terminal with 24-bit colour. The
 screensaver commands require Omarchy.
