@@ -62,7 +62,6 @@ struct Options {
     charset: usize,
     screensaver: bool,
     fps_set: bool,
-    color: ColorMode,
 }
 
 impl Default for Options {
@@ -84,7 +83,6 @@ impl Default for Options {
             charset: 0,
             screensaver: false,
             fps_set: false,
-            color: ColorMode::Auto,
         }
     }
 }
@@ -175,9 +173,6 @@ fn apply_config(o: &mut Options, config: config::Config) -> Result<(), String> {
     if let Some(zoom) = config.zoom {
         o.zoom = zoom;
     }
-    if let Some(color) = config.color.as_deref() {
-        o.color = ColorMode::parse(color).ok_or_else(|| format!("unknown color mode: {color}"))?;
-    }
     Ok(())
 }
 
@@ -246,10 +241,6 @@ fn parse_args(args: &[String], mut o: Options) -> Result<Options, String> {
                 o.time = finite_arg(next("--time")?, "--time")?;
             }
             "--ascii" => o.ascii = true,
-            "--color" => {
-                let v = next("--color")?;
-                o.color = ColorMode::parse(&v).ok_or_else(|| format!("unknown color mode: {v}"))?;
-            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -292,7 +283,6 @@ Options
   --rows N         frame height for --snapshot        (50)
   --time SECS      scene time for --snapshot          (0)
   --ascii          with --snapshot -, print plain text
-  --color WHEN     color: auto, always, or never            (auto)
   -h, --help       this text
   -V, --version    print the version
 
@@ -446,24 +436,6 @@ impl Cam {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ColorMode {
-    Auto,
-    Always,
-    Never,
-}
-
-impl ColorMode {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "auto" => Some(Self::Auto),
-            "always" => Some(Self::Always),
-            "never" => Some(Self::Never),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ColorSupport {
     Mono,
     Ansi16,
@@ -480,38 +452,30 @@ enum Paint {
 }
 
 impl ColorSupport {
-    fn detect(mode: ColorMode) -> Self {
-        match mode {
-            ColorMode::Never => Self::Mono,
-            ColorMode::Always => Self::TrueColor,
-            ColorMode::Auto => {
-                if std::env::var_os("NO_COLOR").is_some()
-                    || std::env::var("CLICOLOR").ok().as_deref() == Some("0")
-                {
-                    return Self::Mono;
-                }
-                let forced = std::env::var("CLICOLOR_FORCE")
-                    .ok()
-                    .is_some_and(|value| !value.is_empty() && value != "0");
-                if !forced && !io::IsTerminal::is_terminal(&io::stdout()) {
-                    return Self::Mono;
-                }
-                let term = std::env::var("TERM").unwrap_or_default();
-                if term == "dumb" {
-                    return Self::Mono;
-                }
-                let colorterm = std::env::var("COLORTERM").unwrap_or_default();
-                if colorterm.eq_ignore_ascii_case("truecolor")
-                    || colorterm.eq_ignore_ascii_case("24bit")
-                {
-                    return Self::TrueColor;
-                }
-                if term.contains("256color") {
-                    return Self::Ansi256;
-                }
-                Self::Ansi16
-            }
+    fn detect() -> Self {
+        if std::env::var_os("NO_COLOR").is_some()
+            || std::env::var("CLICOLOR").ok().as_deref() == Some("0")
+        {
+            return Self::Mono;
         }
+        let forced = std::env::var("CLICOLOR_FORCE")
+            .ok()
+            .is_some_and(|value| !value.is_empty() && value != "0");
+        if !forced && !io::IsTerminal::is_terminal(&io::stdout()) {
+            return Self::Mono;
+        }
+        let term = std::env::var("TERM").unwrap_or_default();
+        if term == "dumb" {
+            return Self::Mono;
+        }
+        let colorterm = std::env::var("COLORTERM").unwrap_or_default();
+        if colorterm.eq_ignore_ascii_case("truecolor") || colorterm.eq_ignore_ascii_case("24bit") {
+            return Self::TrueColor;
+        }
+        if term.contains("256color") {
+            return Self::Ansi256;
+        }
+        Self::Ansi16
     }
 
     fn paint(self, cell: scene::Cell) -> Paint {
@@ -567,7 +531,7 @@ fn nearest_16(r: u8, g: u8, b: u8) -> u8 {
 
 fn run(opts: Options) -> io::Result<()> {
     install_panic_hook();
-    let support = ColorSupport::detect(opts.color);
+    let support = ColorSupport::detect();
     let _guard = TermGuard::enter(opts.screensaver)?;
 
     let mut out = BufWriter::with_capacity(1 << 19, io::stdout().lock());

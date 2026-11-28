@@ -16,7 +16,6 @@ pub struct Config {
     pub roll: Option<f32>,
     pub distance: Option<f32>,
     pub zoom: Option<f32>,
-    pub color: Option<String>,
 }
 
 impl Config {
@@ -96,7 +95,7 @@ mod tests {
     #[test]
     fn accepts_valid_defaults() {
         let config: Config = toml::from_str(
-            "view = \"classic\"\ncharset = \"dense\"\nfps = 30\nspeed = 1.5\ntilt = 12.0\ncolor = \"never\"",
+            "view = \"classic\"\ncharset = \"dense\"\nfps = 30\nspeed = 1.5\ntilt = 12.0",
         )
         .unwrap();
         config.validate().unwrap();

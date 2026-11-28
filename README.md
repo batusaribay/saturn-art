@@ -68,7 +68,6 @@ Options:
   --rows N         Frame height for --snapshot (50)
   --time SECS      Scene time for --snapshot (0)
   --ascii          With --snapshot -, print plain text
-  --color WHEN     Color: auto, always, or never (auto)
   -h, --help       Print help
   -V, --version    Print version
 ```
@@ -104,7 +103,6 @@ azimuth = 10.0
 roll = 12.0
 distance = 6.5
 zoom = 1.0
-color = "auto"
 ```
 
 ## Install
