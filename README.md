@@ -109,8 +109,10 @@ zoom = 1.0
 
 ## Installation
 
-**Requirements:** Rust 1.88+, `git`, and a terminal with 24-bit colour. The
-screensaver commands require Omarchy.
+**Requirements:** Rust 1.88+, `git`, and a terminal. 24-bit colour is used when
+available; 256-colour, 16-colour, and monochrome terminals fall back
+automatically. Live mode needs a terminal on stdin and stdout; `--snapshot`
+works when piped. The screensaver commands require Omarchy.
 
 ```bash
 cargo install --git https://github.com/batusaribay/saturn-art.git --locked

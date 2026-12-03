@@ -16,7 +16,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, IsTerminal, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -153,7 +153,6 @@ fn apply_config(o: &mut Options, config: config::Config) -> Result<(), String> {
     }
     if let Some(fps) = config.fps {
         o.fps = fps;
-        o.fps_set = true;
     }
     if let Some(speed) = config.speed {
         o.speed = speed;
@@ -180,9 +179,22 @@ fn parse_args(args: &[String], mut o: Options) -> Result<Options, String> {
     let mut args = args.iter().cloned();
 
     while let Some(a) = args.next() {
+        if a == "--" {
+            if let Some(rest) = args.next() {
+                return Err(format!("unknown argument: {rest}"));
+            }
+            break;
+        }
         let (key, inline) = match a.split_once('=') {
             Some((k, v)) => (k.to_string(), Some(v.to_string())),
             None => (a.clone(), None),
+        };
+        let reject_value = |key: &str| -> Result<(), String> {
+            if inline.is_some() {
+                Err(format!("{key} does not take a value"))
+            } else {
+                Ok(())
+            }
         };
         let mut next = |name: &str| -> Result<String, String> {
             if let Some(v) = inline.clone() {
@@ -193,54 +205,95 @@ fn parse_args(args: &[String], mut o: Options) -> Result<Options, String> {
 
         match key.as_str() {
             "-h" | "--help" => {
+                reject_value("--help")?;
                 print_help();
                 std::process::exit(0);
             }
             "-V" | "--version" => {
+                reject_value("--version")?;
                 println!("saturn-art {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "--fps" => {
-                o.fps = next("--fps")?.parse().map_err(|_| "bad --fps")?;
-                o.fps = o.fps.clamp(5, 120);
+                let value: u32 = next("--fps")?.parse().map_err(|_| "bad --fps")?;
+                if !(5..=120).contains(&value) {
+                    return Err("--fps must be between 5 and 120".into());
+                }
+                o.fps = value;
                 o.fps_set = true;
             }
             "--speed" => {
-                o.speed = finite_arg(next("--speed")?, "--speed")?.clamp(0.05, 8.0);
+                let value = finite_arg(next("--speed")?, "--speed")?;
+                if !(0.05..=8.0).contains(&value) {
+                    return Err("--speed must be between 0.05 and 8.0".into());
+                }
+                o.speed = value;
             }
             "--tilt" => {
-                o.tilt_deg = finite_arg(next("--tilt")?, "--tilt")?.clamp(-85.0, 85.0);
+                let value = finite_arg(next("--tilt")?, "--tilt")?;
+                if !(-85.0..=85.0).contains(&value) {
+                    return Err("--tilt must be between -85 and 85".into());
+                }
+                o.tilt_deg = value;
             }
             "--azimuth" | "--angle" => {
-                o.azimuth_deg = finite_arg(next("--azimuth")?, "--azimuth")?.clamp(-360.0, 360.0);
+                let value = finite_arg(next("--azimuth")?, "--azimuth")?;
+                if !(-360.0..=360.0).contains(&value) {
+                    return Err("--azimuth must be between -360 and 360".into());
+                }
+                o.azimuth_deg = value;
             }
             "--view" => apply_view(&mut o, &next("--view")?)?,
             "--roll" => {
-                o.roll_deg = finite_arg(next("--roll")?, "--roll")?.clamp(-180.0, 180.0);
+                let value = finite_arg(next("--roll")?, "--roll")?;
+                if !(-180.0..=180.0).contains(&value) {
+                    return Err("--roll must be between -180 and 180".into());
+                }
+                o.roll_deg = value;
             }
             "--dist" => {
-                o.distance = finite_arg(next("--dist")?, "--dist")?.clamp(3.6, 60.0);
+                let value = finite_arg(next("--dist")?, "--dist")?;
+                if !(3.6..=60.0).contains(&value) {
+                    return Err("--dist must be between 3.6 and 60".into());
+                }
+                o.distance = value;
             }
             "--zoom" => {
-                o.zoom = finite_arg(next("--zoom")?, "--zoom")?.clamp(0.5, 3.0);
+                let value = finite_arg(next("--zoom")?, "--zoom")?;
+                if !(0.5..=3.0).contains(&value) {
+                    return Err("--zoom must be between 0.5 and 3.0".into());
+                }
+                o.zoom = value;
             }
             "--charset" => {
                 o.charset = parse_charset(&next("--charset")?)?;
             }
-            "--screensaver" => o.screensaver = true,
+            "--screensaver" => {
+                reject_value("--screensaver")?;
+                o.screensaver = true;
+            }
             "--snapshot" => o.snapshot = Some(next("--snapshot")?),
             "--cols" => {
-                o.cols = next("--cols")?.parse().map_err(|_| "bad --cols")?;
-                o.cols = o.cols.clamp(8, 600);
+                let value: usize = next("--cols")?.parse().map_err(|_| "bad --cols")?;
+                if !(8..=600).contains(&value) {
+                    return Err("--cols must be between 8 and 600".into());
+                }
+                o.cols = value;
             }
             "--rows" => {
-                o.rows = next("--rows")?.parse().map_err(|_| "bad --rows")?;
-                o.rows = o.rows.clamp(6, 400);
+                let value: usize = next("--rows")?.parse().map_err(|_| "bad --rows")?;
+                if !(6..=400).contains(&value) {
+                    return Err("--rows must be between 6 and 400".into());
+                }
+                o.rows = value;
             }
             "--time" => {
                 o.time = finite_arg(next("--time")?, "--time")?;
             }
-            "--ascii" => o.ascii = true,
+            "--ascii" => {
+                reject_value("--ascii")?;
+                o.ascii = true;
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -706,7 +759,7 @@ fn run(opts: Options) -> io::Result<()> {
             let _ = write!(s, "\x1b[{};1H", rows);
             emit_paint(&mut s, support.status());
             let mut text = String::from(msg);
-            if paused {
+            if paused && msg != "paused" {
                 text.push_str("   paused");
             }
             let mut used = 0usize;
@@ -838,6 +891,14 @@ fn data_home() -> PathBuf {
 
 fn shim_path() -> PathBuf {
     data_home().join("saturn-art/bin/omarchy-launch-screensaver")
+}
+
+fn warn_missing_shim() {
+    if !shim_path().is_file() {
+        eprintln!(
+            "warning: the Saturn screensaver shim is not installed; run `saturn-art screensaver on` first"
+        );
+    }
 }
 
 fn state_home() -> PathBuf {
@@ -972,7 +1033,11 @@ fn clean_block(path: &Path) -> io::Result<()> {
 }
 
 fn user_shell_config() -> PathBuf {
-    home_dir().join(".config/omarchy/shell.json")
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"));
+    base.join("omarchy/shell.json")
 }
 
 fn default_shell_config() -> PathBuf {
@@ -994,7 +1059,7 @@ fn live_shell_config() -> Option<serde_json::Value> {
 /// The user's shell.json, falling back to Omarchy's defaults when it is absent.
 fn read_shell_config() -> Option<serde_json::Value> {
     for path in [user_shell_config(), default_shell_config()] {
-        let Ok(text) = fs::read_to_string(path) else {
+        let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
         if text.trim().is_empty() {
@@ -1003,6 +1068,10 @@ fn read_shell_config() -> Option<serde_json::Value> {
         if let Ok(config) = serde_json::from_str(&text) {
             return Some(config);
         }
+        eprintln!(
+            "saturn-art: warning: could not parse {}; using the next default",
+            path.display()
+        );
     }
     None
 }
@@ -1330,6 +1399,7 @@ fn screensaver_delay(arg: Option<&str>) -> i32 {
                 "saturn-art appears after {} of idle.",
                 format_duration(delay_seconds())
             );
+            warn_missing_shim();
         }
         return 0;
     };
@@ -1353,6 +1423,9 @@ fn screensaver_delay(arg: Option<&str>) -> i32 {
 
     let delay = delay_seconds();
     let lock = lock_seconds();
+    if value != Some(0) {
+        warn_missing_shim();
+    }
     if value != Some(0) && delay > 0 && lock > 0 && delay >= lock {
         eprintln!(
             "warning: the lock screen takes over after {} of idle, before saturn-art appears after {}.",
@@ -1745,6 +1818,12 @@ fn main() {
     let result = if opts.snapshot.is_some() {
         snapshot(&opts)
     } else {
+        if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+            eprintln!(
+                "saturn-art: live mode needs a terminal on stdin and stdout; use --snapshot for a file, or --snapshot - --ascii for text"
+            );
+            std::process::exit(2);
+        }
         run(opts)
     };
 
@@ -1766,6 +1845,38 @@ mod tests {
         assert_eq!(nearest_256(0, 0, 0), 16);
         assert_eq!(nearest_256(255, 255, 255), 231);
         assert_eq!(nearest_256(255, 0, 0), 196);
+    }
+
+    #[test]
+    fn rejects_out_of_range_values_instead_of_clamping() {
+        for args in [
+            vec!["--fps".to_string(), "1".to_string()],
+            vec!["--speed".to_string(), "9".to_string()],
+            vec!["--cols".to_string(), "7".to_string()],
+            vec!["--rows".to_string(), "500".to_string()],
+            vec!["--zoom".to_string(), "4".to_string()],
+        ] {
+            let result = parse_args(&args, Options::default());
+            assert!(result.is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn boolean_flags_reject_values() {
+        for arg in ["--screensaver=false", "--ascii=yes", "--help=x"] {
+            let result = parse_args(&[arg.to_string()], Options::default());
+            assert!(result.is_err(), "{arg}");
+        }
+    }
+
+    #[test]
+    fn screensaver_ignores_config_fps_without_the_flag() {
+        let options = Options {
+            fps: 30,
+            ..Options::default()
+        };
+        let options = parse_args(&["--screensaver".to_string()], options).unwrap();
+        assert_eq!(options.fps, 10);
     }
 
     #[test]
