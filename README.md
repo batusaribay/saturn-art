@@ -37,6 +37,8 @@ than outside, with a large-scale brightness asymmetry and two dark spokes.
 The result is converted to sRGB and mapped by luminance onto a glyph ramp, with
 24-bit colour per cell. There is no permanent overlay. A key press reports
 itself briefly on the last row and fades, so the scene keeps the whole terminal.
+`q` or `Esc` quits, `space` pauses, `+` and `-` change speed, `c` cycles the
+glyph ramp, and `r` resets time and speed.
 
 ## Usage
 
@@ -81,19 +83,9 @@ saturn-art --snapshot saturn.ppm --cols 240 --rows 70 --time 6
 saturn-art --snapshot - --ascii --cols 100 --rows 40
 ```
 
-## Notes
-
-Keys: `q` or `Esc` quits, `space` pauses, `+` and `-` change speed, `c` cycles
-the glyph ramp, and `r` resets time and speed. `--snapshot -` writes a PPM to
-stdout unless `--ascii` is used. The screensaver commands manage Omarchy's idle
-settings in `~/.config/omarchy/shell.json`. With the lock disabled, Saturn stays
-on screen after waking from suspend until you press a key or click.
-
 ## Config
 
-Optional. Reads `~/.config/saturn-art/config.toml` if present, or
-`%APPDATA%\saturn-art\config.toml` on Windows. Flags override the file;
-defaults apply otherwise.
+**Path:** `~/.config/saturn-art/config.toml`
 
 ```toml
 view = "edge"
