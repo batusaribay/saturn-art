@@ -65,6 +65,7 @@ Options:
   --dist R         Camera distance in planet radii (6.5)
   --zoom X         Framing zoom, 0.5 to 3.0 (1.0)
   --snapshot PATH  Render a single frame and exit
+  --cast PATH      Write an asciinema cast of one spin and exit
   --cols N         Frame width for --snapshot (160)
   --rows N         Frame height for --snapshot (50)
   --time SECS      Scene time for --snapshot (0)
@@ -80,6 +81,7 @@ saturn-art --view closeup --speed 1.5
 saturn-art --tilt 2 --roll 18
 saturn-art --snapshot saturn.ppm --cols 240 --rows 70 --time 6
 saturn-art --snapshot - --ascii --cols 100 --rows 40
+saturn-art --cast demo.cast
 ```
 
 ## Config

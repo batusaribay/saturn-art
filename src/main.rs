@@ -50,6 +50,7 @@ struct Options {
     zoom: f32,
     sun: V3,
     snapshot: Option<String>,
+    cast: Option<String>,
     cols: usize,
     rows: usize,
     time: f32,
@@ -69,6 +70,7 @@ impl Default for Options {
             zoom: 1.0,
             sun: SUN,
             snapshot: None,
+            cast: None,
             cols: 160,
             rows: 50,
             time: 0.0,
@@ -259,6 +261,7 @@ fn parse_args(args: &[String], mut o: Options) -> Result<Options, String> {
                 o.charset = parse_charset(&next("--charset")?)?;
             }
             "--snapshot" => o.snapshot = Some(next("--snapshot")?),
+            "--cast" => o.cast = Some(next("--cast")?),
             "--cols" => {
                 let value: usize = next("--cols")?.parse().map_err(|_| "bad --cols")?;
                 if !(8..=600).contains(&value) {
@@ -282,6 +285,9 @@ fn parse_args(args: &[String], mut o: Options) -> Result<Options, String> {
             }
             other => return Err(format!("unknown argument: {other}")),
         }
+    }
+    if o.cast.is_some() && o.snapshot.is_some() {
+        return Err("--cast and --snapshot cannot be combined".into());
     }
     if o.ascii && o.snapshot.as_deref() != Some("-") {
         return Err("--ascii requires --snapshot -".into());
@@ -311,6 +317,7 @@ Options
   --dist R         camera distance in planet radii    (6.5)
   --zoom X         framing zoom, 0.5..3.0             (1.0)
   --snapshot PATH  render a single frame and exit
+  --cast PATH      write an asciinema cast of one spin and exit
   --cols N         frame width  for --snapshot        (160)
   --rows N         frame height for --snapshot        (50)
   --time SECS      scene time for --snapshot          (0)
@@ -551,6 +558,57 @@ fn nearest_16(r: u8, g: u8, b: u8) -> u8 {
     if bright { base + 60 } else { base }
 }
 
+/// Append the cells that differ from `previous` to `s`, positioning the cursor
+/// once per run of changed cells. `previous` is None for a full repaint.
+fn paint_changed(
+    s: &mut String,
+    cells: &[scene::Cell],
+    cols: usize,
+    rows: usize,
+    support: ColorSupport,
+    previous: Option<&[scene::Cell]>,
+) {
+    let mut last_paint = Paint::None;
+    let mut cursor: Option<(usize, usize)> = None;
+    for j in 0..rows {
+        for i in 0..cols {
+            let n = j * cols + i;
+            let c = cells[n];
+            let changed = match previous {
+                None => true,
+                Some(old) => {
+                    let o = old[n];
+                    o.ch != c.ch || o.r != c.r || o.g != c.g || o.b != c.b
+                }
+            };
+            if !changed {
+                continue;
+            }
+            if cursor != Some((i, j)) {
+                let _ = write!(s, "\x1b[{};{}H", j + 1, i + 1);
+            }
+            if c.ch != b' ' {
+                let paint = support.paint(c);
+                // Reuse the current color when the next cell is within a
+                // couple of levels: imperceptible, and it saves a lot of
+                // escape bytes on smooth gradients.
+                let close = match (last_paint, paint) {
+                    (Paint::True(pr, pg, pb), Paint::True(r, g, b)) => {
+                        pr.abs_diff(r) <= 2 && pg.abs_diff(g) <= 2 && pb.abs_diff(b) <= 2
+                    }
+                    (last, next) => last == next,
+                };
+                if !close {
+                    emit_paint(s, paint);
+                    last_paint = paint;
+                }
+            }
+            s.push(c.ch as char);
+            cursor = if i + 1 < cols { Some((i + 1, j)) } else { None };
+        }
+    }
+}
+
 fn run(opts: Options) -> io::Result<()> {
     install_panic_hook();
     let support = ColorSupport::detect();
@@ -657,45 +715,7 @@ fn run(opts: Options) -> io::Result<()> {
 
         // Send only cells that changed.  With no star field the sky is a
         // constant black, so most of a large screen costs nothing per frame.
-        let mut last_paint = Paint::None;
-        let mut cursor: Option<(usize, usize)> = None;
-        for j in 0..rows {
-            for i in 0..cols {
-                let n = j * cols + i;
-                let c = cells[n];
-                let changed = match previous.as_ref() {
-                    None => true,
-                    Some(old) => {
-                        let o = old[n];
-                        o.ch != c.ch || o.r != c.r || o.g != c.g || o.b != c.b
-                    }
-                };
-                if !changed {
-                    continue;
-                }
-                if cursor != Some((i, j)) {
-                    let _ = write!(s, "\x1b[{};{}H", j + 1, i + 1);
-                }
-                if c.ch != b' ' {
-                    let paint = support.paint(c);
-                    // Reuse the current color when the next cell is within a
-                    // couple of levels: imperceptible, and it saves a lot of
-                    // escape bytes on smooth gradients.
-                    let close = match (last_paint, paint) {
-                        (Paint::True(pr, pg, pb), Paint::True(r, g, b)) => {
-                            pr.abs_diff(r) <= 2 && pg.abs_diff(g) <= 2 && pb.abs_diff(b) <= 2
-                        }
-                        (last, next) => last == next,
-                    };
-                    if !close {
-                        emit_paint(&mut s, paint);
-                        last_paint = paint;
-                    }
-                }
-                s.push(c.ch as char);
-                cursor = if i + 1 < cols { Some((i + 1, j)) } else { None };
-            }
-        }
+        paint_changed(&mut s, &cells, cols, rows, support, previous.as_deref());
 
         if let Some((_, left)) = &mut status {
             *left -= dt;
@@ -818,6 +838,83 @@ fn snapshot(opts: &Options) -> io::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// cast mode (for demos: one spin written as an asciinema v2 cast)
+// ---------------------------------------------------------------------------
+
+/// Escape text for a JSON string literal. The renderer only emits ASCII.
+fn json_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    for byte in text.bytes() {
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x00..=0x1f | 0x7f => {
+                let _ = write!(out, "\\u{byte:04x}");
+            }
+            _ => out.push(byte as char),
+        }
+    }
+    out
+}
+
+fn cast(opts: &Options) -> io::Result<()> {
+    let path = opts.cast.as_deref().unwrap_or("demo.cast");
+    // A cast is meant to become an image, so do not let a plain terminal talk
+    // it out of 24-bit colour.
+    let support = ColorSupport::TrueColor;
+
+    // One rotation of the globe closes the loop.
+    let spin = std::f32::consts::TAU / SPIN_RATE;
+    let fps = opts.fps as f32;
+    let total = (spin * fps).round().max(1.0) as u32;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let mut out = BufWriter::new(std::fs::File::create(path)?);
+    writeln!(
+        out,
+        "{{\"version\": 2, \"width\": {}, \"height\": {}, \"timestamp\": {timestamp}, \
+         \"env\": {{\"TERM\": \"xterm-256color\", \"COLORTERM\": \"truecolor\"}}}}",
+        opts.cols, opts.rows
+    )?;
+
+    let mut frame = String::with_capacity(opts.cols * opts.rows * 8);
+    for i in 0..total {
+        let t = spin * i as f32 / total as f32;
+        let p = Params {
+            tilt: opts.tilt_deg.to_radians(),
+            azimuth: opts.azimuth_deg.to_radians(),
+            roll: opts.roll_deg.to_radians(),
+            distance: opts.distance,
+            zoom: opts.zoom,
+            spin: t * SPIN_RATE,
+            sun: opts.sun,
+            time: t,
+            ramp: CHARSETS[opts.charset].ramp,
+        };
+        let cells = scene::render(opts.cols, opts.rows, &p, None);
+        frame.clear();
+        frame.push_str("\x1b[H");
+        paint_changed(&mut frame, &cells, opts.cols, opts.rows, support, None);
+        frame.push_str("\x1b[0m");
+        writeln!(
+            out,
+            "[{:.6}, \"o\", \"{}\"]",
+            i as f32 / fps,
+            json_escape(&frame)
+        )?;
+    }
+    out.flush()?;
+    eprintln!("wrote {path} ({total} frames)");
+    Ok(())
+}
+
 fn main() {
     sigpipe::reset();
     let raw: Vec<String> = std::env::args().skip(1).collect();
@@ -847,7 +944,9 @@ fn main() {
         }
     };
 
-    let result = if opts.snapshot.is_some() {
+    let result = if opts.cast.is_some() {
+        cast(&opts)
+    } else if opts.snapshot.is_some() {
         snapshot(&opts)
     } else {
         if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
@@ -909,6 +1008,18 @@ mod tests {
     fn removed_screensaver_option_is_rejected() {
         assert!(parse_args(&arguments(&["--screensaver"]), Options::default()).is_err());
         assert!(parse_args(&arguments(&["screensaver"]), Options::default()).is_err());
+    }
+
+    #[test]
+    fn cast_and_snapshot_are_mutually_exclusive() {
+        let args = arguments(&["--cast", "demo.cast", "--snapshot", "out.ppm"]);
+        assert!(parse_args(&args, Options::default()).is_err());
+    }
+
+    #[test]
+    fn escapes_control_characters_for_the_cast() {
+        assert_eq!(json_escape("\x1b[0m\""), "\\u001b[0m\\\"");
+        assert_eq!(json_escape("a\nb\\c"), "a\\nb\\\\c");
     }
 
     #[test]
