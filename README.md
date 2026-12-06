@@ -100,10 +100,12 @@ zoom = 1.0
 
 ## Installation
 
-**Requirements:** Rust 1.88+, `git`, and a terminal. 24-bit colour is used when
-available; 256-colour, 16-colour, and monochrome terminals fall back
-automatically. Live mode needs a terminal on stdin and stdout; `--snapshot`
-works when piped.
+**Requirements:** a terminal. 24-bit colour is used when available; 256-colour,
+16-colour, and monochrome terminals fall back automatically. Live mode needs a
+terminal on stdin and stdout; `--snapshot` works when piped.
+
+Prebuilt binaries for Linux, macOS on Apple silicon, and Windows are attached
+to each release. To build from source you also need Rust 1.88+ and `git`:
 
 ```bash
 cargo install --git https://github.com/batusaribay/saturn-art.git --locked
