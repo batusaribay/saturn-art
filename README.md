@@ -104,8 +104,8 @@ zoom = 1.0
 16-colour, and monochrome terminals fall back automatically. Live mode needs a
 terminal on stdin and stdout; `--snapshot` works when piped.
 
-Prebuilt binaries for Linux, macOS on Apple silicon, and Windows are attached
-to each release. To build from source you also need Rust 1.88+ and `git`:
+Prebuilt binaries for linux-x86_64, macos-arm64, and windows-x86_64 sit on each
+release. To build from source you also need Rust 1.88+ and `git`:
 
 ```bash
 cargo install --git https://github.com/batusaribay/saturn-art.git --locked
