@@ -1,6 +1,6 @@
 [package]
 name = "saturn-art"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A Rust CLI to render ray-traced Saturn"
@@ -18,7 +18,6 @@ path = "src/main.rs"
 [dependencies]
 crossterm = "0.29"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
 sigpipe = "0.1"
 toml = "1"
 

@@ -43,28 +43,19 @@ glyph ramp, and `r` resets time and speed.
 ## Usage
 
 ```text
-saturn-art [OPTIONS] [COMMAND]
-
-Commands:
-  screensaver on       Install saturn-art as the Omarchy idle screensaver
-  screensaver off      Restore the stock Omarchy screensaver
-  screensaver status   Show what is active
-  screensaver start    Show it now, any input dismisses
-  screensaver delay    Set when it appears
-  screensaver timeout  Set when the lock screen takes over
+saturn-art [OPTIONS]
 
 Options:
   --view NAME      edge, classic, dramatic, or closeup (edge)
   --charset NAME   Glyph ramp: classic, detailed, soft, blocks,
                    dense, dots, minimal, or mixed (classic)
-  --fps N          Animation frame rate, 5 to 120 (30, 10 as screensaver)
+  --fps N          Animation frame rate, 5 to 120 (30)
   --speed X        Time multiplier (1.0)
   --tilt DEG       Camera elevation, -85 to 85 degrees (15)
   --azimuth DEG    Camera angle around the planet (10)
   --roll DEG       Camera roll around its axis (12)
   --dist R         Camera distance in planet radii (6.5)
   --zoom X         Framing zoom, 0.5 to 3.0 (1.0)
-  --screensaver    Any key or click quits
   --snapshot PATH  Render a single frame and exit
   --cols N         Frame width for --snapshot (160)
   --rows N         Frame height for --snapshot (50)
@@ -104,7 +95,7 @@ zoom = 1.0
 **Requirements:** Rust 1.88+, `git`, and a terminal. 24-bit colour is used when
 available; 256-colour, 16-colour, and monochrome terminals fall back
 automatically. Live mode needs a terminal on stdin and stdout; `--snapshot`
-works when piped. The screensaver commands require Omarchy.
+works when piped.
 
 ```bash
 cargo install --git https://github.com/batusaribay/saturn-art.git --locked

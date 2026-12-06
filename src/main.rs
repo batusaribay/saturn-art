@@ -15,12 +15,7 @@
 //! * `r` reset
 
 use std::fmt::Write as _;
-use std::fs;
 use std::io::{self, BufWriter, IsTerminal, Write};
-#[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -60,8 +55,6 @@ struct Options {
     time: f32,
     ascii: bool,
     charset: usize,
-    screensaver: bool,
-    fps_set: bool,
 }
 
 impl Default for Options {
@@ -81,8 +74,6 @@ impl Default for Options {
             time: 0.0,
             ascii: false,
             charset: 0,
-            screensaver: false,
-            fps_set: false,
         }
     }
 }
@@ -220,7 +211,6 @@ fn parse_args(args: &[String], mut o: Options) -> Result<Options, String> {
                     return Err("--fps must be between 5 and 120".into());
                 }
                 o.fps = value;
-                o.fps_set = true;
             }
             "--speed" => {
                 let value = finite_arg(next("--speed")?, "--speed")?;
@@ -268,10 +258,6 @@ fn parse_args(args: &[String], mut o: Options) -> Result<Options, String> {
             "--charset" => {
                 o.charset = parse_charset(&next("--charset")?)?;
             }
-            "--screensaver" => {
-                reject_value("--screensaver")?;
-                o.screensaver = true;
-            }
             "--snapshot" => o.snapshot = Some(next("--snapshot")?),
             "--cols" => {
                 let value: usize = next("--cols")?.parse().map_err(|_| "bad --cols")?;
@@ -297,12 +283,6 @@ fn parse_args(args: &[String], mut o: Options) -> Result<Options, String> {
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    // A screensaver should sip power: a third of the frame rate and 2x2
-    // sampling (see the supersampling threshold) is plenty for a slow orbital
-    // drift.  Pass --fps to override.
-    if o.screensaver && !o.fps_set {
-        o.fps = 10;
-    }
     if o.ascii && o.snapshot.as_deref() != Some("-") {
         return Err("--ascii requires --snapshot -".into());
     }
@@ -323,14 +303,13 @@ Usage
 Options
   --view NAME      edge | classic | dramatic | closeup
   --charset NAME   glyph ramp (see Charsets)           (classic)
-  --fps N          animation frame rate, 5..120       (30, 10 as screensaver)
+  --fps N          animation frame rate, 5..120       (30)
   --speed X        time multiplier                    (1.0)
   --tilt DEG       camera elevation, -85..85 deg      (15)
   --azimuth DEG    camera angle around the planet     (10)
   --roll DEG       camera roll around its axis        (12)
   --dist R         camera distance in planet radii    (6.5)
   --zoom X         framing zoom, 0.5..3.0             (1.0)
-  --screensaver    any key or click quits (used by the Omarchy screensaver)
   --snapshot PATH  render a single frame and exit
   --cols N         frame width  for --snapshot        (160)
   --rows N         frame height for --snapshot        (50)
@@ -338,14 +317,6 @@ Options
   --ascii          with --snapshot -, print plain text
   -h, --help       this text
   -V, --version    print the version
-
-Screensaver (Omarchy)
-  saturn-art screensaver on       install it as the idle screensaver
-  saturn-art screensaver off      restore the stock Omarchy screensaver
-  saturn-art screensaver status   show what is active
-  saturn-art screensaver start    show it now (any input dismisses)
-  saturn-art screensaver delay 2m       appear after 2m of idle
-  saturn-art screensaver timeout 10m    lock after 10m (never = stay on Saturn)
 
 Views
   edge       rings tipped up to the right, bright globe  (default)
@@ -367,28 +338,18 @@ Keys
 // terminal plumbing
 // ---------------------------------------------------------------------------
 
-struct TermGuard {
-    mouse: bool,
-}
+struct TermGuard;
 
 impl TermGuard {
-    fn enter(screensaver: bool) -> io::Result<Self> {
+    fn enter() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        let mut guard = Self { mouse: false };
         execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide)?;
-        if screensaver {
-            let _ = execute!(io::stdout(), event::EnableMouseCapture);
-            guard.mouse = true;
-        }
-        Ok(guard)
+        Ok(Self)
     }
 }
 
 impl Drop for TermGuard {
     fn drop(&mut self) {
-        if self.mouse {
-            let _ = execute!(io::stdout(), event::DisableMouseCapture);
-        }
         let _ = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
         let _ = terminal::disable_raw_mode();
     }
@@ -397,7 +358,6 @@ impl Drop for TermGuard {
 fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(io::stdout(), event::DisableMouseCapture);
         let _ = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
         let _ = terminal::disable_raw_mode();
         default(info);
@@ -594,7 +554,7 @@ fn nearest_16(r: u8, g: u8, b: u8) -> u8 {
 fn run(opts: Options) -> io::Result<()> {
     install_panic_hook();
     let support = ColorSupport::detect();
-    let _guard = TermGuard::enter(opts.screensaver)?;
+    let _guard = TermGuard::enter()?;
 
     let mut out = BufWriter::with_capacity(1 << 19, io::stdout().lock());
 
@@ -622,15 +582,6 @@ fn run(opts: Options) -> io::Result<()> {
 
         // --- input -------------------------------------------------------
         while event::poll(Duration::ZERO)? {
-            // In screensaver mode any real input (key, click, scroll, or
-            // pointer movement) dismisses it.  Resize and focus events are
-            // ignored: a freshly mapped window emits them immediately.
-            if opts.screensaver {
-                match event::read()? {
-                    Event::Key(_) | Event::Mouse(_) => break 'main,
-                    _ => continue,
-                }
-            }
             let Event::Key(k) = event::read()? else {
                 continue;
             };
@@ -867,928 +818,9 @@ fn snapshot(opts: &Options) -> io::Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Omarchy screensaver management
-// ---------------------------------------------------------------------------
-
-const SCREENSAVER_LAUNCHER: &str = include_str!("../omarchy/omarchy-launch-screensaver");
-const PATH_BEGIN: &str = "# >>> saturn-art screensaver >>>";
-const PATH_END: &str = "# <<< saturn-art screensaver <<<";
-
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
-}
-
-fn data_home() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".local/share"))
-}
-
-fn shim_path() -> PathBuf {
-    data_home().join("saturn-art/bin/omarchy-launch-screensaver")
-}
-
-fn warn_missing_shim() {
-    if !shim_path().is_file() {
-        eprintln!(
-            "warning: the Saturn screensaver shim is not installed; run `saturn-art screensaver on` first"
-        );
-    }
-}
-
-fn state_home() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".local/state"))
-}
-
-fn idle_state_path() -> PathBuf {
-    state_home().join("saturn-art/screensaver.json")
-}
-
-fn on_path(command: &str) -> bool {
-    Command::new("sh")
-        .arg("-c")
-        .arg("command -v -- \"$1\"")
-        .arg("sh")
-        .arg(command)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-fn login_which(command: &str) -> Option<String> {
-    let out = Command::new("bash")
-        .arg("-lc")
-        .arg("command -v -- \"$1\"")
-        .arg("bash")
-        .arg(command)
-        .output()
-        .ok()?;
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() && !path.is_empty() {
-        Some(path)
-    } else {
-        None
-    }
-}
-
-fn strip_block(text: &str) -> io::Result<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut skip = false;
-    let mut found = false;
-    for line in text.lines() {
-        if line == PATH_BEGIN {
-            if skip || found {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "nested or duplicate saturn-art PATH block",
-                ));
-            }
-            skip = true;
-            found = true;
-            continue;
-        }
-        if line == PATH_END {
-            if !skip {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "unmatched saturn-art PATH block end",
-                ));
-            }
-            skip = false;
-            continue;
-        }
-        if !skip {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    if skip {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unterminated saturn-art PATH block",
-        ));
-    }
-    Ok(out)
-}
-
-fn write_block(path: &Path, shim_dir: &Path) -> io::Result<()> {
-    let old = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error),
-    };
-    let mut text = strip_block(&old)?;
-    while text.ends_with("\n\n") {
-        text.pop();
-    }
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    if !text.is_empty() {
-        text.push('\n');
-    }
-    text.push_str(PATH_BEGIN);
-    text.push('\n');
-    let _ = write!(
-        text,
-        "export PATH=\"{}:$PATH\"",
-        shell_double_quote(&shim_dir.to_string_lossy())
-    );
-    text.push('\n');
-    text.push_str(PATH_END);
-    text.push('\n');
-    write_text_atomic(path, &text)
-}
-
-/// Escape a value for use inside a double-quoted shell word.
-fn shell_double_quote(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        if matches!(character, '\\' | '"' | '$' | '`') {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
-}
-
-fn clean_block(path: &Path) -> io::Result<()> {
-    let old = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let cleaned = strip_block(&old)?;
-    if cleaned != old {
-        write_text_atomic(path, &cleaned)?;
-    }
-    Ok(())
-}
-
-fn user_shell_config() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".config"));
-    base.join("omarchy/shell.json")
-}
-
-fn default_shell_config() -> PathBuf {
-    PathBuf::from("/usr/share/omarchy/config/omarchy/shell.json")
-}
-
-/// The config the running shell is actually using, when it can tell us.
-fn live_shell_config() -> Option<serde_json::Value> {
-    let out = Command::new("omarchy-shell")
-        .args(["shell", "listShellConfig"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&out.stdout).ok()
-}
-
-/// The user's shell.json, falling back to Omarchy's defaults when it is absent.
-fn read_shell_config() -> Option<serde_json::Value> {
-    for path in [user_shell_config(), default_shell_config()] {
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
-        if text.trim().is_empty() {
-            continue;
-        }
-        if let Ok(config) = serde_json::from_str(&text) {
-            return Some(config);
-        }
-        eprintln!(
-            "saturn-art: warning: could not parse {}; using the next default",
-            path.display()
-        );
-    }
-    None
-}
-
-fn idle_seconds_from(config: &serde_json::Value, key: &str) -> Option<u64> {
-    config.get("idle")?.get(key)?.as_u64()
-}
-
-fn idle_seconds(key: &str) -> Option<u64> {
-    live_shell_config()
-        .or_else(read_shell_config)
-        .and_then(|config| idle_seconds_from(&config, key))
-}
-
-/// Idle seconds before the screensaver starts (Omarchy default: 150).
-fn delay_seconds() -> u64 {
-    idle_seconds("screensaver").unwrap_or(150)
-}
-
-/// Idle seconds before the lock screen takes over (Omarchy default: 300).
-fn lock_seconds() -> u64 {
-    idle_seconds("lock").unwrap_or(300)
-}
-
-fn describe_timing() -> String {
-    match (delay_seconds(), lock_seconds()) {
-        (0, 0) => "idle screensaver and lock both disabled".into(),
-        (0, lock) => format!("no idle screensaver; lock after {}", format_duration(lock)),
-        (delay, 0) => format!("appears after {}; never locks", format_duration(delay)),
-        (delay, lock) => format!(
-            "appears after {}; locks after {}",
-            format_duration(delay),
-            format_duration(lock)
-        ),
-    }
-}
-
-fn format_duration(seconds: u64) -> String {
-    if seconds == 0 {
-        return "never".into();
-    }
-    let mut parts = Vec::new();
-    let (hours, minutes, seconds) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
-    if hours > 0 {
-        parts.push(format!("{hours}h"));
-    }
-    if minutes > 0 {
-        parts.push(format!("{minutes}m"));
-    }
-    if seconds > 0 {
-        parts.push(format!("{seconds}s"));
-    }
-    parts.join(" ")
-}
-
-/// `90`, `90s`, `5m`, `1h30m`, `never`, `off`, or `default`.
-fn parse_duration(text: &str) -> Result<Option<u64>, String> {
-    let text = text.trim().to_ascii_lowercase();
-    match text.as_str() {
-        "default" => return Ok(None),
-        "never" | "off" => return Ok(Some(0)),
-        "" => return Err("missing a duration".into()),
-        _ => {}
-    }
-
-    let mut total: u64 = 0;
-    let mut digits = String::new();
-    for ch in text.chars() {
-        if ch.is_ascii_digit() {
-            digits.push(ch);
-            continue;
-        }
-        if ch.is_whitespace() {
-            continue;
-        }
-        let unit = match ch {
-            's' => 1,
-            'm' => 60,
-            'h' => 3600,
-            _ => {
-                return Err(format!(
-                    "unknown unit `{ch}`; use s, m, h, never, or default"
-                ));
-            }
-        };
-        if digits.is_empty() {
-            return Err(format!("missing a number before `{ch}`"));
-        }
-        let n: u64 = digits
-            .parse()
-            .map_err(|_| "duration is too large".to_string())?;
-        let seconds = n.checked_mul(unit).ok_or("duration is too large")?;
-        total = total.checked_add(seconds).ok_or("duration is too large")?;
-        digits.clear();
-    }
-    if !digits.is_empty() {
-        let n: u64 = digits
-            .parse()
-            .map_err(|_| "duration is too large".to_string())?;
-        total = total.checked_add(n).ok_or("duration is too large")?;
-    }
-    Ok(Some(total))
-}
-
-fn apply_idle(config: &mut serde_json::Value, key: &str, value: Option<u64>) -> Result<(), String> {
-    let object = config
-        .as_object_mut()
-        .ok_or("shell.json is not a JSON object")?;
-    let empty = {
-        let idle = object
-            .entry("idle")
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()
-            .ok_or("`idle` in shell.json is not an object")?;
-        match value {
-            Some(seconds) => {
-                idle.insert(key.to_string(), serde_json::json!(seconds));
-            }
-            None => {
-                idle.remove(key);
-            }
-        }
-        idle.is_empty()
-    };
-    if empty {
-        object.remove("idle");
-    }
-    Ok(())
-}
-
-fn load_shell_config_for_write() -> io::Result<serde_json::Value> {
-    let path = user_shell_config();
-    match fs::read_to_string(&path) {
-        Ok(text) if !text.trim().is_empty() => serde_json::from_str(&text)
-            .map_err(|e| io::Error::other(format!("could not parse {}: {e}", path.display()))),
-        Ok(_) => Ok(read_shell_config().unwrap_or_else(|| serde_json::json!({ "version": 1 }))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok(read_shell_config().unwrap_or_else(|| serde_json::json!({ "version": 1 })))
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn write_text_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let destination = match fs::canonicalize(path) {
-        Ok(path) => path,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
-        Err(error) => return Err(error),
-    };
-    let dir = destination.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    let permissions = match fs::metadata(&destination) {
-        Ok(metadata) => Some(metadata.permissions()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-
-    for attempt in 0..100 {
-        let mut name = std::ffi::OsString::from(".");
-        name.push(
-            destination
-                .file_name()
-                .unwrap_or_else(|| std::ffi::OsStr::new("config")),
-        );
-        name.push(format!(".{}.{}.tmp", std::process::id(), attempt));
-        let tmp = dir.join(name);
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut file = match options.open(&tmp) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        };
-        let result = (|| {
-            if let Some(permissions) = permissions.clone() {
-                file.set_permissions(permissions)?;
-            }
-            file.write_all(text.as_bytes())?;
-            file.sync_all()
-        })();
-        drop(file);
-        if let Err(error) = result {
-            let _ = fs::remove_file(&tmp);
-            return Err(error);
-        }
-        if let Err(error) = fs::rename(&tmp, &destination) {
-            let _ = fs::remove_file(&tmp);
-            return Err(error);
-        }
-        return Ok(());
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate a temporary config file",
-    ))
-}
-
-fn reload_shell() {
-    // The shell watches the file, but ask for a reload so `status` is truthful
-    // immediately.
-    let _ = Command::new("omarchy-shell")
-        .args(["-q", "shell", "reloadConfig"])
-        .status();
-}
-
-fn write_idle(key: &str, value: Option<u64>) -> io::Result<()> {
-    let path = user_shell_config();
-    let mut config = load_shell_config_for_write()?;
-    apply_idle(&mut config, key, value).map_err(io::Error::other)?;
-    let text = serde_json::to_string_pretty(&config).map_err(io::Error::other)?;
-    write_text_atomic(&path, &(text + "\n"))?;
-    reload_shell();
-    Ok(())
-}
-
-/// Remember the idle timers as they were before saturn-art touched them, so
-/// `screensaver off` can put everything back.  Only the first snapshot counts:
-/// reinstalling or changing the timers later must not overwrite it.
-fn save_idle_snapshot() -> io::Result<()> {
-    let path = idle_state_path();
-    if path.exists() {
-        return Ok(());
-    }
-
-    let config_path = user_shell_config();
-    let config = match fs::read_to_string(&config_path) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    let idle = match config.as_deref() {
-        Some(text) if text.trim().is_empty() => None,
-        Some(text) => {
-            let value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("could not parse {}: {error}", config_path.display()),
-                )
-            })?;
-            value.get("idle").cloned()
-        }
-        None => None,
-    };
-    if idle.as_ref().is_some_and(|idle| !idle.is_object()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("`idle` in {} is not an object", config_path.display()),
-        ));
-    }
-    let snapshot = serde_json::json!({
-        "config_existed": config.is_some(),
-        "idle": idle,
-    });
-    let text = serde_json::to_string_pretty(&snapshot).map_err(io::Error::other)?;
-    write_text_atomic(&path, &(text + "\n"))
-}
-
-fn apply_snapshot(
-    config: &mut serde_json::Value,
-    snapshot: &serde_json::Value,
-) -> Result<(), String> {
-    let object = config
-        .as_object_mut()
-        .ok_or("shell.json is not a JSON object")?;
-    match snapshot.get("idle") {
-        Some(serde_json::Value::Null) | None => {
-            object.remove("idle");
-        }
-        Some(idle) => {
-            if !idle.is_object() {
-                return Err("saved idle settings are not an object".into());
-            }
-            object.insert("idle".to_string(), idle.clone());
-        }
-    }
-    Ok(())
-}
-
-fn restore_idle_snapshot() -> io::Result<()> {
-    let path = idle_state_path();
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let snapshot: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| io::Error::other(format!("could not parse {}: {e}", path.display())))?;
-
-    let config_path = user_shell_config();
-    let mut config = load_shell_config_for_write()?;
-    apply_snapshot(&mut config, &snapshot).map_err(io::Error::other)?;
-
-    // If saturn-art created shell.json, restore the absence rather than
-    // leaving a copy that would shadow future Omarchy defaults.
-    let created_by_us = snapshot.get("config_existed") == Some(&serde_json::Value::Bool(false));
-    if created_by_us {
-        match fs::remove_file(&config_path) {
-            Ok(()) => reload_shell(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    } else {
-        let text = serde_json::to_string_pretty(&config).map_err(io::Error::other)?;
-        write_text_atomic(&config_path, &(text + "\n"))?;
-        reload_shell();
-    }
-
-    match fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let _ = fs::remove_dir(state_home().join("saturn-art"));
-    Ok(())
-}
-
-fn screensaver_delay(arg: Option<&str>) -> i32 {
-    let Some(arg) = arg else {
-        if delay_seconds() == 0 {
-            println!("The idle screensaver is disabled.");
-        } else {
-            println!(
-                "saturn-art appears after {} of idle.",
-                format_duration(delay_seconds())
-            );
-            warn_missing_shim();
-        }
-        return 0;
-    };
-
-    let value = match parse_duration(arg) {
-        Ok(value) => value,
-        Err(e) => {
-            eprintln!("saturn-art: {e}");
-            eprintln!("try `saturn-art screensaver --help`");
-            return 2;
-        }
-    };
-    if let Err(e) = save_idle_snapshot() {
-        eprintln!("saturn-art: could not save the previous timing: {e}");
-        return 1;
-    }
-    if let Err(e) = write_idle("screensaver", value) {
-        eprintln!("saturn-art: {e}");
-        return 1;
-    }
-
-    let delay = delay_seconds();
-    let lock = lock_seconds();
-    if value != Some(0) {
-        warn_missing_shim();
-    }
-    if value != Some(0) && delay > 0 && lock > 0 && delay >= lock {
-        eprintln!(
-            "warning: the lock screen takes over after {} of idle, before saturn-art appears after {}.",
-            format_duration(lock),
-            format_duration(delay)
-        );
-    }
-
-    match value {
-        Some(0) => {
-            println!("The idle screensaver is disabled; nothing starts automatically.");
-            println!("Turn it back on with `saturn-art screensaver delay default`.");
-        }
-        Some(_) => println!(
-            "saturn-art now appears after {} of idle.",
-            format_duration(delay_seconds())
-        ),
-        None => println!(
-            "saturn-art appears after Omarchy's default ({} of idle).",
-            format_duration(delay_seconds())
-        ),
-    }
-    0
-}
-
-fn screensaver_timeout(arg: Option<&str>) -> i32 {
-    let Some(arg) = arg else {
-        if lock_seconds() == 0 {
-            println!("The lock screen never takes over; saturn-art stays up until input.");
-        } else {
-            println!(
-                "The lock screen takes over after {} of idle.",
-                format_duration(lock_seconds())
-            );
-            let delay = delay_seconds();
-            if delay > 0 && lock_seconds() > delay {
-                println!(
-                    "  that leaves {} of saturn-art.",
-                    format_duration(lock_seconds() - delay)
-                );
-            }
-        }
-        return 0;
-    };
-
-    let value = match parse_duration(arg) {
-        Ok(value) => value,
-        Err(e) => {
-            eprintln!("saturn-art: {e}");
-            eprintln!("try `saturn-art screensaver --help`");
-            return 2;
-        }
-    };
-    if let Err(e) = save_idle_snapshot() {
-        eprintln!("saturn-art: could not save the previous timing: {e}");
-        return 1;
-    }
-    if let Err(e) = write_idle("lock", value) {
-        eprintln!("saturn-art: {e}");
-        return 1;
-    }
-
-    match value {
-        Some(0) => {
-            println!("The lock screen is now disabled; saturn-art stays up until input.");
-            println!(
-                "The machine will not lock automatically (`omarchy system lock` still works)."
-            );
-            println!("Restore it with `saturn-art screensaver timeout default`.");
-        }
-        Some(_) => {
-            let delay = delay_seconds();
-            let lock = lock_seconds();
-            println!(
-                "The lock screen takes over after {} of idle.",
-                format_duration(lock)
-            );
-            if delay > 0 && lock > delay {
-                println!(
-                    "  that leaves {} of saturn-art.",
-                    format_duration(lock - delay)
-                );
-            } else if delay > 0 {
-                println!(
-                    "  note: the screensaver starts after {}, so the lock fires first.",
-                    format_duration(delay)
-                );
-            }
-        }
-        None => println!(
-            "The lock screen takes over after Omarchy's default ({} of idle).",
-            format_duration(lock_seconds())
-        ),
-    }
-    0
-}
-
-fn screensaver_install() -> io::Result<()> {
-    if !Path::new("/usr/share/omarchy").exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "Omarchy was not found on this system",
-        ));
-    }
-    if !on_path("saturn-art") {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "saturn-art is not on PATH; run `make install` first",
-        ));
-    }
-
-    // Remember the timers before anything can change them, so `off` restores
-    // them even if this is the first install.
-    save_idle_snapshot()?;
-
-    let shim = shim_path();
-    let dir = shim.parent().unwrap_or(Path::new(".")).to_path_buf();
-    fs::create_dir_all(&dir)?;
-    write_text_atomic(&shim, SCREENSAVER_LAUNCHER)?;
-    #[cfg(unix)]
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755))?;
-
-    // Login shells are what Omarchy's idle service and menu invoke the
-    // launcher through, so the PATH block belongs in ~/.bash_profile. If a
-    // different login file already exists, source it so its environment is
-    // not shadowed by the new file.
-    let home = home_dir();
-    let profile = home.join(".bash_profile");
-    if !profile.exists() {
-        for name in [".bash_login", ".profile"] {
-            let fallback = home.join(name);
-            if fallback.exists() {
-                write_text_atomic(&profile, &format!("[ -f ~/{name} ] && . ~/{name}\n"))?;
-                break;
-            }
-        }
-    }
-    write_block(&profile, &dir)?;
-    // Older versions used ~/.bashrc; that lands before the mise env and is
-    // overwritten, so drop it.
-    clean_block(&home_dir().join(".bashrc"))?;
-
-    println!("saturn-art is now the Omarchy screensaver.");
-    println!("  show it now:  saturn-art screensaver start");
-    println!("  turn it off:  saturn-art screensaver off  (restores your idle timing)");
-    println!("  timing:       {}", describe_timing());
-    match login_which("omarchy-launch-screensaver").as_deref() {
-        Some(p) if Path::new(p) == shim => {}
-        _ => println!(
-            "warning: a login shell does not resolve the shim first; check the PATH block in ~/.bash_profile"
-        ),
-    }
-    Ok(())
-}
-
-fn screensaver_remove() -> io::Result<()> {
-    let had_snapshot = idle_state_path().exists();
-
-    let shim = shim_path();
-    match fs::remove_file(&shim) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    if let Some(dir) = shim.parent() {
-        let _ = fs::remove_dir(dir);
-    }
-    let _ = fs::remove_dir(data_home().join("saturn-art"));
-
-    clean_block(&home_dir().join(".bash_profile"))?;
-    clean_block(&home_dir().join(".bashrc"))?;
-
-    restore_idle_snapshot()?;
-
-    println!("The Omarchy screensaver is back to the stock one.");
-    if had_snapshot {
-        println!("Your idle timing is back to how it was before `saturn-art screensaver on`.");
-    }
-    if lock_seconds() == 0 {
-        println!(
-            "note: the idle lock is still disabled; run `saturn-art screensaver timeout default` to restore it."
-        );
-    }
-    Ok(())
-}
-
-fn screensaver_status() {
-    let shim = shim_path();
-    let installed = shim.exists();
-    let resolved = login_which("omarchy-launch-screensaver");
-    let resolved_ours = resolved
-        .as_deref()
-        .map(|p| Path::new(p) == shim)
-        .unwrap_or(false);
-    let idle_off = Command::new("omarchy-toggle-enabled")
-        .arg("screensaver-off")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-
-    println!("Omarchy screensaver");
-    println!(
-        "  shim:             {}",
-        if installed {
-            shim.display().to_string()
-        } else {
-            "not installed".into()
-        }
-    );
-    println!(
-        "  login shell:      {}",
-        match resolved.as_deref() {
-            Some(p) if resolved_ours => format!("{p} (saturn-art)"),
-            Some(p) => format!("{p} (stock)"),
-            None => "omarchy-launch-screensaver not found".into(),
-        }
-    );
-    println!(
-        "  idle screensaver: {}",
-        if idle_off {
-            "disabled by `omarchy toggle screensaver`"
-        } else {
-            "enabled"
-        }
-    );
-    let delay = delay_seconds();
-    let lock = lock_seconds();
-    println!(
-        "  appears:          {}",
-        if delay == 0 {
-            "never (idle screensaver disabled)".to_string()
-        } else {
-            format!("after {} of idle", format_duration(delay))
-        }
-    );
-    println!(
-        "  lock screen:      {}",
-        if lock == 0 {
-            "never (stays up until input)".to_string()
-        } else if delay > 0 && lock > delay {
-            format!(
-                "after {} of idle ({} of saturn-art)",
-                format_duration(lock),
-                format_duration(lock - delay)
-            )
-        } else {
-            format!("after {} of idle", format_duration(lock))
-        }
-    );
-    if lock == 0 {
-        println!("  note:             the machine will not lock automatically");
-    }
-    if !installed {
-        println!("  next:             saturn-art screensaver on");
-    }
-}
-
-fn screensaver_start() -> io::Result<()> {
-    if !shim_path().exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "the screensaver is not installed; run `saturn-art screensaver on`",
-        ));
-    }
-    let status = Command::new("bash")
-        .arg("-lc")
-        .arg("omarchy-launch-screensaver force")
-        .status()?;
-    if !status.success() {
-        return Err(io::Error::other(
-            "the launcher failed to start the screensaver",
-        ));
-    }
-    Ok(())
-}
-
-fn screensaver_help() {
-    println!(
-        "\
-Use saturn-art as the Omarchy screensaver
-
-Usage
-  saturn-art screensaver on           install it as the idle screensaver
-  saturn-art screensaver off          restore the stock Omarchy screensaver
-  saturn-art screensaver status       show what is active
-  saturn-art screensaver start        show it now (any input dismisses)
-
-Timing
-  saturn-art screensaver delay 2m         appear after 2 minutes of idle
-  saturn-art screensaver delay never      never start automatically
-  saturn-art screensaver timeout 10m      lock screen after 10 minutes
-  saturn-art screensaver timeout never    stay until input (no auto-lock)
-
-Durations: 90, 90s, 5m, 1h30m, never (0), or default.  Stored in
-~/.config/omarchy/shell.json as idle.screensaver and idle.lock.  `on` saves
-the values you had before, and `off` restores them.
-
-The shim is installed at ~/.local/share/saturn-art/bin and a marked PATH
-block goes into ~/.bash_profile, because Omarchy runs the screensaver
-launcher through a login shell."
-    );
-}
-
-fn screensaver_command(args: &[String]) -> i32 {
-    let action = args.first().map(|s| s.as_str()).unwrap_or("status");
-    let valid_arity = match action {
-        "on" | "enable" | "install" | "off" | "disable" | "uninstall" | "start" | "show"
-        | "test" | "help" | "-h" | "--help" => args.len() == 1,
-        "status" => args.len() <= 1,
-        "delay" | "timeout" | "lock" => args.len() <= 2,
-        _ => true,
-    };
-    if !valid_arity {
-        eprintln!("saturn-art: wrong number of arguments for screensaver {action}");
-        eprintln!("try `saturn-art screensaver --help`");
-        return 2;
-    }
-    match action {
-        "on" | "enable" | "install" => match screensaver_install() {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("saturn-art: {e}");
-                1
-            }
-        },
-        "off" | "disable" | "uninstall" => match screensaver_remove() {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("saturn-art: {e}");
-                1
-            }
-        },
-        "start" | "show" | "test" => match screensaver_start() {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("saturn-art: {e}");
-                1
-            }
-        },
-        "status" => {
-            screensaver_status();
-            0
-        }
-        "delay" => screensaver_delay(args.get(1).map(String::as_str)),
-        "timeout" | "lock" => screensaver_timeout(args.get(1).map(String::as_str)),
-        "help" | "-h" | "--help" => {
-            screensaver_help();
-            0
-        }
-        other => {
-            eprintln!("saturn-art: unknown screensaver action: {other}");
-            eprintln!("try `saturn-art screensaver --help`");
-            2
-        }
-    }
-}
-
 fn main() {
     sigpipe::reset();
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    if raw.first().map(|s| s.as_str()) == Some("screensaver") {
-        std::process::exit(screensaver_command(&raw[1..]));
-    }
 
     let asks_for_help = raw
         .iter()
@@ -1840,6 +872,10 @@ fn main() {
 mod tests {
     use super::*;
 
+    fn arguments(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
     #[test]
     fn quantizes_256_color_cube() {
         assert_eq!(nearest_256(0, 0, 0), 16);
@@ -1850,131 +886,29 @@ mod tests {
     #[test]
     fn rejects_out_of_range_values_instead_of_clamping() {
         for args in [
-            vec!["--fps".to_string(), "1".to_string()],
-            vec!["--speed".to_string(), "9".to_string()],
-            vec!["--cols".to_string(), "7".to_string()],
-            vec!["--rows".to_string(), "500".to_string()],
-            vec!["--zoom".to_string(), "4".to_string()],
+            vec!["--fps", "1"],
+            vec!["--speed", "9"],
+            vec!["--cols", "7"],
+            vec!["--rows", "500"],
+            vec!["--zoom", "4"],
         ] {
-            let result = parse_args(&args, Options::default());
+            let result = parse_args(&arguments(&args), Options::default());
             assert!(result.is_err(), "{args:?}");
         }
     }
 
     #[test]
     fn boolean_flags_reject_values() {
-        for arg in ["--screensaver=false", "--ascii=yes", "--help=x"] {
-            let result = parse_args(&[arg.to_string()], Options::default());
+        for arg in ["--ascii=yes", "--help=x"] {
+            let result = parse_args(&arguments(&[arg]), Options::default());
             assert!(result.is_err(), "{arg}");
         }
     }
 
     #[test]
-    fn screensaver_ignores_config_fps_without_the_flag() {
-        let options = Options {
-            fps: 30,
-            ..Options::default()
-        };
-        let options = parse_args(&["--screensaver".to_string()], options).unwrap();
-        assert_eq!(options.fps, 10);
-    }
-
-    #[test]
-    fn escapes_shell_sensitive_characters_in_paths() {
-        assert_eq!(
-            shell_double_quote(r#"/home/me/$data/"quoted"/`x`"#),
-            r#"/home/me/\$data/\"quoted\"/\`x\`"#
-        );
-    }
-
-    #[test]
-    fn parses_durations() {
-        assert_eq!(parse_duration("90"), Ok(Some(90)));
-        assert_eq!(parse_duration("90s"), Ok(Some(90)));
-        assert_eq!(parse_duration("2m"), Ok(Some(120)));
-        assert_eq!(parse_duration("1h"), Ok(Some(3600)));
-        assert_eq!(parse_duration("1h30m"), Ok(Some(5400)));
-        assert_eq!(parse_duration("1h 2m 3s"), Ok(Some(3723)));
-        assert_eq!(parse_duration("never"), Ok(Some(0)));
-        assert_eq!(parse_duration("off"), Ok(Some(0)));
-        assert_eq!(parse_duration("0"), Ok(Some(0)));
-        assert_eq!(parse_duration("default"), Ok(None));
-        assert_eq!(parse_duration(" DEFAULT "), Ok(None));
-        assert!(parse_duration("5x").is_err());
-        assert!(parse_duration("m").is_err());
-        assert!(parse_duration("").is_err());
-        assert!(parse_duration("-5m").is_err());
-    }
-
-    #[test]
-    fn formats_durations() {
-        assert_eq!(format_duration(0), "never");
-        assert_eq!(format_duration(45), "45s");
-        assert_eq!(format_duration(150), "2m 30s");
-        assert_eq!(format_duration(3600), "1h");
-        assert_eq!(format_duration(5400), "1h 30m");
-    }
-
-    #[test]
-    fn merges_idle_without_touching_other_settings() {
-        let mut config = serde_json::json!({
-            "version": 1,
-            "idle": { "screensaver": 150, "lock": 300 },
-            "bar": { "background": "glassy" }
-        });
-
-        apply_idle(&mut config, "lock", Some(0)).unwrap();
-        assert_eq!(config["idle"]["lock"], 0);
-        assert_eq!(config["idle"]["screensaver"], 150);
-        assert_eq!(config["bar"]["background"], "glassy");
-
-        apply_idle(&mut config, "lock", None).unwrap();
-        assert!(config["idle"].get("lock").is_none());
-        assert_eq!(config["idle"]["screensaver"], 150);
-
-        apply_idle(&mut config, "screensaver", None).unwrap();
-        assert!(config.get("idle").is_none());
-        assert_eq!(config["bar"]["background"], "glassy");
-    }
-
-    #[test]
-    fn creates_idle_from_an_empty_config() {
-        let mut config = serde_json::json!({});
-        apply_idle(&mut config, "screensaver", Some(60)).unwrap();
-        assert_eq!(config["idle"]["screensaver"], 60);
-    }
-
-    #[test]
-    fn restores_the_saved_idle_object() {
-        let mut config = serde_json::json!({
-            "version": 1,
-            "idle": { "screensaver": 60, "lock": 0 },
-            "bar": { "background": "glassy" }
-        });
-        let snapshot = serde_json::json!({
-            "config_existed": true,
-            "idle": { "lock": 300, "screensaver": 150 }
-        });
-
-        apply_snapshot(&mut config, &snapshot).unwrap();
-        assert_eq!(config["idle"], snapshot["idle"]);
-        assert_eq!(config["bar"]["background"], "glassy");
-    }
-
-    #[test]
-    fn restores_a_missing_idle_object() {
-        let mut config = serde_json::json!({
-            "version": 1,
-            "idle": { "screensaver": 60 }
-        });
-
-        apply_snapshot(&mut config, &serde_json::json!({ "idle": null })).unwrap();
-        assert!(config.get("idle").is_none());
-        assert_eq!(config["version"], 1);
-    }
-
-    fn arguments(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| (*value).to_string()).collect()
+    fn removed_screensaver_option_is_rejected() {
+        assert!(parse_args(&arguments(&["--screensaver"]), Options::default()).is_err());
+        assert!(parse_args(&arguments(&["screensaver"]), Options::default()).is_err());
     }
 
     #[test]
@@ -2019,97 +953,5 @@ mod tests {
             )
             .is_ok()
         );
-    }
-
-    #[test]
-    fn rejects_duration_overflow() {
-        assert!(parse_duration(&format!("{}h", u64::MAX)).is_err());
-        assert!(parse_duration(&format!("{}s1", u64::MAX)).is_err());
-    }
-
-    #[test]
-    fn rejects_malformed_managed_path_blocks() {
-        let valid = format!("before\n{PATH_BEGIN}\nexport PATH=x\n{PATH_END}\nafter\n");
-        assert_eq!(strip_block(&valid).unwrap(), "before\nafter\n");
-        assert!(strip_block(&format!("before\n{PATH_BEGIN}\nlost")).is_err());
-        assert!(strip_block(&format!("before\n{PATH_END}\nafter")).is_err());
-        assert!(strip_block(&format!("{PATH_BEGIN}\n{PATH_BEGIN}\n{PATH_END}")).is_err());
-    }
-
-    #[test]
-    fn rejects_invalid_idle_snapshot_types() {
-        let mut config = serde_json::json!({ "version": 1 });
-        assert!(apply_snapshot(&mut config, &serde_json::json!({ "idle": 42 })).is_err());
-        assert!(config.get("idle").is_none());
-    }
-
-    #[test]
-    fn rejects_extra_screensaver_arguments_before_acting() {
-        for values in [
-            &["status", "extra"][..],
-            &["on", "extra"][..],
-            &["delay", "1m", "extra"][..],
-        ] {
-            assert_eq!(screensaver_command(&arguments(values)), 2);
-        }
-    }
-
-    fn test_directory(name: &str) -> PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("saturn-art-{name}-{}-{unique}", std::process::id()));
-        fs::create_dir_all(&path).unwrap();
-        path
-    }
-
-    #[test]
-    fn atomic_write_replaces_content_and_preserves_permissions() {
-        let directory = test_directory("atomic");
-        let path = directory.join("config");
-        fs::write(&path, "old").unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-
-        write_text_atomic(&path, "new").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
-        #[cfg(unix)]
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn atomic_write_preserves_symlinks_and_ignores_stale_temp_links() {
-        use std::os::unix::fs::symlink;
-
-        let directory = test_directory("atomic-links");
-        let target = directory.join("target");
-        let path = directory.join("config");
-        let victim = directory.join("victim");
-        fs::write(&target, "old").unwrap();
-        fs::write(&victim, "safe").unwrap();
-        symlink(&target, &path).unwrap();
-        symlink(
-            &victim,
-            directory.join(format!(".config.{}.0.tmp", std::process::id())),
-        )
-        .unwrap();
-
-        write_text_atomic(&path, "new").unwrap();
-        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
-        assert_eq!(fs::read_to_string(&victim).unwrap(), "safe");
-        assert!(
-            fs::symlink_metadata(&path)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        fs::remove_dir_all(directory).unwrap();
     }
 }
