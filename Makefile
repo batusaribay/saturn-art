@@ -2,7 +2,7 @@ PREFIX ?= $(HOME)/.local
 BIN     = saturn-art
 CARGO  ?= cargo
 
-.PHONY: all build run install uninstall test snapshot clean
+.PHONY: all build run install uninstall test snapshot clean demo
 
 all: build
 
@@ -23,6 +23,9 @@ test:
 
 snapshot: build
 	./target/release/$(BIN) --snapshot preview.ppm --cols 240 --rows 70 --time 6
+
+demo: build
+	sh scripts/demo.sh demo.gif
 
 clean:
 	$(CARGO) clean

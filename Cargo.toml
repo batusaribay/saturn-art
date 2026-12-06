@@ -6,7 +6,6 @@ rust-version = "1.88"
 description = "A Rust CLI to render ray-traced Saturn"
 license = "MIT"
 repository = "https://github.com/batusaribay/saturn-art"
-homepage = "https://github.com/batusaribay/saturn-art"
 readme = "README.md"
 keywords = ["saturn", "ascii-art", "terminal", "space", "raytracer"]
 categories = ["command-line-utilities", "graphics"]

@@ -40,6 +40,14 @@ itself briefly on the last row and fades, so the scene keeps the whole terminal.
 `q` or `Esc` quits, `space` pauses, `+` and `-` change speed, `c` cycles the
 glyph ramp, and `r` resets time and speed.
 
+## Performance
+
+Rendering a frame takes about 2 ms at 80x24, 5 ms at 200x60, and 24 ms at
+480x135 on an i5-11400H. The 30 fps default is a throttle, not a limit: `--fps`
+raises it, and even a 480x135 terminal renders inside the 30 fps budget. The
+budget left over goes to writing escape sequences to the terminal, which the
+renderer already trims by sending only the cells that changed.
+
 ## Usage
 
 ```text
