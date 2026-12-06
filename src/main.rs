@@ -349,8 +349,11 @@ struct TermGuard;
 
 impl TermGuard {
     fn enter() -> io::Result<Self> {
-        terminal::enable_raw_mode()?;
         execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide)?;
+        if let Err(error) = terminal::enable_raw_mode() {
+            let _ = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
+            return Err(error);
+        }
         Ok(Self)
     }
 }
@@ -917,7 +920,16 @@ fn cast(opts: &Options) -> io::Result<()> {
 
 fn main() {
     sigpipe::reset();
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let mut raw = Vec::new();
+    for argument in std::env::args_os().skip(1) {
+        match argument.into_string() {
+            Ok(text) => raw.push(text),
+            Err(_) => {
+                eprintln!("saturn-art: arguments must be valid UTF-8");
+                std::process::exit(2);
+            }
+        }
+    }
 
     let asks_for_help = raw
         .iter()

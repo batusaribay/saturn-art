@@ -13,7 +13,8 @@ run: build
 	./target/release/$(BIN)
 
 install: build
-	install -Dm755 target/release/$(BIN) $(PREFIX)/bin/$(BIN)
+	@mkdir -p $(PREFIX)/bin
+	install -m755 target/release/$(BIN) $(PREFIX)/bin/$(BIN)
 
 uninstall:
 	rm -f $(PREFIX)/bin/$(BIN)
