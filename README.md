@@ -66,8 +66,8 @@ Options:
   --zoom X         Framing zoom, 0.5 to 3.0 (1.0)
   --snapshot PATH  Render a single frame and exit
   --cast PATH      Write an asciinema cast of one spin and exit
-  --cols N         Frame width for --snapshot (160)
-  --rows N         Frame height for --snapshot (50)
+  --cols N         Frame width for --snapshot and --cast (160)
+  --rows N         Frame height for --snapshot and --cast (50)
   --time SECS      Scene time for --snapshot (0)
   --ascii          With --snapshot -, print plain text
   -h, --help       Print help

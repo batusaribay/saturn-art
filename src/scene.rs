@@ -320,7 +320,7 @@ pub fn render(cols: usize, rows: usize, p: &Params, prev: Option<&[Cell]>) -> Ve
 }
 
 /// Trace one ray through the scene.
-/// Also returns how much of the ray was covered by Saturn (0..1).
+/// Returns the colour, its coverage (0..1), and whether it hit the planet.
 #[inline]
 fn shade_ray(o: V3, dir: V3, spin: f32, sun: V3, time: f32) -> (Rgb, f32, bool) {
     let sphere = sphere_hit(o, dir);
@@ -344,12 +344,11 @@ fn shade_ray(o: V3, dir: V3, spin: f32, sun: V3, time: f32) -> (Rgb, f32, bool) 
     }
 }
 
-/// Pick an ASCII glyph for an sRGB color.
-#[inline]
 /// Pick a glyph (and its ramp index) for an sRGB colour.  When the previous
 /// frame is available, keep the old index as long as the new one is within a
 /// fraction of a step, which stops cells that sit on a threshold from
 /// flickering every frame.
+#[inline]
 fn glyph_with_index(
     r: u8,
     g: u8,
@@ -454,7 +453,7 @@ fn sphere_occlusion(p: V3, sun: V3) -> f32 {
     // Ray from p toward the sun: p + s*sun, s > 0.
     let b = p.dot(sun);
     if b >= 0.0 {
-        return 0.0; // sun is behind the planet from this point
+        return 0.0; // the point is on the sunward side
     }
     let disc = b * b - (p.dot(p) - 1.0);
     if disc <= 0.0 {

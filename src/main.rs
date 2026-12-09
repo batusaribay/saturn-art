@@ -318,8 +318,8 @@ Options
   --zoom X         framing zoom, 0.5..3.0             (1.0)
   --snapshot PATH  render a single frame and exit
   --cast PATH      write an asciinema cast of one spin and exit
-  --cols N         frame width  for --snapshot        (160)
-  --rows N         frame height for --snapshot        (50)
+  --cols N         frame width  for --snapshot/cast   (160)
+  --rows N         frame height for --snapshot/cast   (50)
   --time SECS      scene time for --snapshot          (0)
   --ascii          with --snapshot -, print plain text
   -h, --help       this text
@@ -544,21 +544,77 @@ fn emit_paint(s: &mut String, paint: Paint) {
     }
 }
 
+/// Nearest entry in the 6x6x6 colour cube or the 24-step grey ramp.
 fn nearest_256(r: u8, g: u8, b: u8) -> u8 {
-    let level = |value: u8| ((value as u16 * 5 + 127) / 255) as u8;
-    16 + 36 * level(r) + 6 * level(g) + level(b)
+    // The cube levels are 0, 95, 135, 175, 215, 255; scaling a channel
+    // linearly would pick 135 for 95, so choose the nearest level instead.
+    fn level(value: u8) -> u8 {
+        match value {
+            0..=47 => 0,
+            48..=114 => 1,
+            115..=154 => 2,
+            155..=194 => 3,
+            195..=234 => 4,
+            _ => 5,
+        }
+    }
+    fn cube(index: u8) -> u8 {
+        if index == 0 { 0 } else { 55 + 40 * index }
+    }
+    fn distance(r: u8, g: u8, b: u8, cr: u8, cg: u8, cb: u8) -> u32 {
+        let dr = r as i32 - cr as i32;
+        let dg = g as i32 - cg as i32;
+        let db = b as i32 - cb as i32;
+        (dr * dr + dg * dg + db * db) as u32
+    }
+
+    let (ri, gi, bi) = (level(r), level(g), level(b));
+    let cube_index = 16 + 36 * ri + 6 * gi + bi;
+    let cube_distance = distance(r, g, b, cube(ri), cube(gi), cube(bi));
+
+    // The grey ramp runs from 8 to 238 in steps of 10, so its best match is
+    // the mean of the three channels.
+    let mean = (r as u16 + g as u16 + b as u16) / 3;
+    let grey_index = ((mean.saturating_sub(8) + 5) / 10).min(23) as u8;
+    let grey = 8 + 10 * grey_index;
+    let grey_distance = distance(r, g, b, grey, grey, grey);
+
+    if grey_distance < cube_distance {
+        232 + grey_index
+    } else {
+        cube_index
+    }
 }
 
 fn nearest_16(r: u8, g: u8, b: u8) -> u8 {
-    let bright = ((r as u16 + g as u16 + b as u16) / 3) > 140;
-    let base = if r >= g && r >= b {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let mean = (r as u16 + g as u16 + b as u16) / 3;
+    let bright = mean > 140;
+    // Keep Saturn's butterscotch yellow instead of collapsing it to red, and
+    // send near-neutral cells to the grey scale.
+    let base = if max - min < 24 {
+        if bright {
+            37
+        } else if mean > 30 {
+            90
+        } else {
+            30
+        }
+    } else if r >= g && g >= b && r - b > 30 && g - b > 10 {
+        33
+    } else if r >= g && r >= b {
         31
     } else if g >= r && g >= b {
         32
     } else {
         34
     };
-    if bright { base + 60 } else { base }
+    if base >= 90 || !bright {
+        base
+    } else {
+        base + 60
+    }
 }
 
 /// Append the cells that differ from `previous` to `s`, positioning the cursor
@@ -992,6 +1048,21 @@ mod tests {
         assert_eq!(nearest_256(0, 0, 0), 16);
         assert_eq!(nearest_256(255, 255, 255), 231);
         assert_eq!(nearest_256(255, 0, 0), 196);
+        // The cube levels are 0, 95, 135, ...; a linear scale would pick 135.
+        assert_eq!(nearest_256(95, 0, 0), 52);
+        // An even mid grey sits exactly on the grey ramp, not the cube.
+        assert_eq!(nearest_256(128, 128, 128), 244);
+    }
+
+    #[test]
+    fn keeps_saturn_warm_on_sixteen_colors() {
+        assert_eq!(nearest_16(0, 0, 0), 30);
+        assert_eq!(nearest_16(255, 255, 255), 97);
+        assert_eq!(nearest_16(255, 0, 0), 31);
+        // Butterscotch must not become red.
+        assert_eq!(nearest_16(245, 224, 185), 93);
+        // A dark neutral limb still needs a visible grey.
+        assert_eq!(nearest_16(63, 66, 76), 90);
     }
 
     #[test]
